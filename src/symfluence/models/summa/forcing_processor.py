@@ -223,7 +223,7 @@ class SummaForcingProcessor(BaseForcingProcessor):
                 self.logger.error(f"Failed to convert shapefile to CSV: {str(e)}")
                 raise
         elif not intersect_csv.exists() and not intersect_shp.exists():
-            hru_id_field = self._get_config_value(lambda: self.config.domain.catchment_shp_hruid)
+            hru_id_field = self._get_config_value(lambda: self.config.paths.catchment_hruid)
             case_name = f"{self.domain_name}_{self._get_config_value(lambda: self.config.forcing.dataset)}"
             remap_file = self.intersect_path / f"{case_name}_{hru_id_field}_remapping.csv"
             if remap_file.exists():
@@ -1635,7 +1635,7 @@ class SummaForcingProcessor(BaseForcingProcessor):
         forcing_hru_ids = list(forcing_hru_ids)
         try:
             shp = gpd.read_file(self.catchment_path / self.catchment_name)
-            shp = shp.set_index(self._get_config_value(lambda: self.config.domain.catchment_shp_hruid))
+            shp = shp.set_index(self._get_config_value(lambda: self.config.paths.catchment_hruid))
             shp.index = shp.index.astype(int)
             available_hru_ids = set(shp.index.astype(int))
         except Exception as exc:  # noqa: BLE001 — model execution resilience

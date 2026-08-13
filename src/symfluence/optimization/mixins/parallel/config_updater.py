@@ -364,13 +364,13 @@ class ConfigurationUpdater(ConfigMixin):
                 )
             elif '<dname_hruid>' in line:
                 # FUSE converter outputs 'gru' dimension, SUMMA uses 'hru'
-                dim_name = 'gru' if mizu_config['model_name'].upper() == 'FUSE' else 'hru'
+                dim_name = 'gru' if mizu_config['model_name'].upper() in ('FUSE', 'SUMMA') else 'hru'
                 updated_lines.append(
                     f"<dname_hruid>           {dim_name}     ! Dimension name for HM_HRU ID\n"
                 )
             elif '<vname_hruid>' in line:
                 # FUSE converter outputs 'gruId' variable, SUMMA uses 'hruId'
-                var_name = 'gruId' if mizu_config['model_name'].upper() == 'FUSE' else 'hruId'
+                var_name = 'gruId' if mizu_config['model_name'].upper() in ('FUSE', 'SUMMA') else 'hruId'
                 updated_lines.append(
                     f"<vname_hruid>           {var_name}   ! Variable name for HM_HRU ID\n"
                 )

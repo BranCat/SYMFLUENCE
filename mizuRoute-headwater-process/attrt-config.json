@@ -1,0 +1,10 @@
+{
+  "orig_basins":  "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/catchment/semidistributed/run_1/upper_yukon_river_HRUs_GRUs.shp",
+  "clip_basins":  "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/clipped/catchment/Yukon-upper-subbasin-clip.shp",
+  "orig_network": "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/river_network/upper_yukon_river_riverNetwork_semidistributed.shp",
+  "clip_network": "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/clipped/river_network/Yukon-upper-river-network-clip.shp",
+  "dem":          "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/data/attributes/elevation/dem/domain_upper_yukon_river_elv.tif",
+  "equal_area_epsg": 3573,
+  "out_basins":   "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/processed-clipped/catchment/upper_yukon_river_HRUs_GRUs_process.shp",
+  "out_network":  "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/processed-clipped/river_network/upper_yukon_river_riverNetwork_semidistributed_process.shp"
+}

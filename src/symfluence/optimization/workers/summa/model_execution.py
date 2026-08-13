@@ -12,6 +12,7 @@ models in worker processes.
 """
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict
@@ -39,13 +40,34 @@ def _cleanup_stale_output_files(output_dir: Path, logger) -> None:
         "*.nc",           # All NetCDF files (SUMMA timestep, day, mizuRoute output)
         "*_restart_*.nc", # Restart files
         "runinfo.txt",    # SUMMA run info
+        "timing_stats",   # GPTL timing output; can be left as a stray dir by mizuRoute/GPTL, blocking the next run's file open
     ]
 
     files_removed = 0
     for pattern in cleanup_patterns:
         for file_path in output_dir.glob(pattern):
-            # Skip if it's a directory
+            # Never delete symlinks - they are persistent references (e.g. water-
+            # management input files) placed once at setup, not ephemeral model
+            # output. A symlink ending in .nc would otherwise match the *.nc
+            # cleanup pattern and be deleted every iteration.
+            if file_path.is_symlink():
+                continue
             if file_path.is_dir():
+                # GPTL (mizuRoute's timing library) can leave "timing_stats"
+                # as a directory (sometimes containing a stray file of the
+                # same name) instead of the plain file it expects to write
+                # to; if left in place, the NEXT run's Fortran open() call
+                # fails with "Cannot open file 'timing_stats': Is a
+                # directory". Remove it (and any contents) here so mizuRoute
+                # can recreate it as a file. All other cleanup patterns keep
+                # the directory-skip behavior (never touch real output
+                # subdirs).
+                if file_path.name == "timing_stats":
+                    try:
+                        shutil.rmtree(file_path)
+                        files_removed += 1
+                    except OSError as e:
+                        logger.warning(f"Could not remove stale timing_stats directory {file_path}: {e}")
                 continue
             try:
                 file_path.unlink()
@@ -361,12 +383,71 @@ def _run_mizuroute_worker(task_data: Dict, mizuroute_dir: Path, logger, debug_in
             f"mizuRoute control: {control_file}"
         ])
 
+        # Clean up stale GPTL timing_stats from the settings directory.
+        # mizuRoute runs with cwd=control_file.parent (the SETTINGS dir, NOT
+        # mizuroute_dir/the output dir cleaned above), so GPTL writes/creates
+        # "timing_stats" there. If a previous run left it as a directory
+        # (sometimes containing a stray file of the same name) instead of a
+        # plain file, this run's Fortran open() call fails with "Cannot
+        # open file 'timing_stats': Is a directory".
+        stale_timing_stats = control_file.parent / "timing_stats"
+        if stale_timing_stats.is_dir():
+            try:
+                shutil.rmtree(stale_timing_stats)
+                logger.debug(f"Removed stale timing_stats directory: {stale_timing_stats}")
+            except OSError as e:
+                logger.warning(f"Could not remove stale timing_stats directory {stale_timing_stats}: {e}")
+        elif stale_timing_stats.is_file():
+            try:
+                stale_timing_stats.unlink()
+                logger.debug(f"Removed stale timing_stats file: {stale_timing_stats}")
+            except OSError as e:
+                logger.warning(f"Could not remove stale timing_stats file {stale_timing_stats}: {e}")
+
         # Create log directory with iteration-aware naming
         log_dir = mizuroute_dir / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         iteration = debug_info.get('iteration', 0)
         individual_id = debug_info.get('individual_id', 0)
         log_file = log_dir / f"mizuroute_worker_{os.getpid()}_iter{iteration:05d}_ind{individual_id:03d}.log"
+
+        # Give this mizuRoute invocation its own OMPI session directory and
+        # a fully clean MPI environment. mizuRoute is an MPI-linked binary,
+        # but the parent Python process is ITSELF an MPI rank (spawned by
+        # the persistent worker pool's `mpirun -n N`). Any OMPI/PMI/PMIx/
+        # ORTE identity or rendezvous variables leaked from the parent job
+        # cause mizuRoute's own MPI_Init to either try to attach to the
+        # PARENT's orte universe ("No permission (-17)") or crash with
+        # "MPI_Init on a NULL communicator" when only partially stripped.
+        # We strip EVERYTHING that looks MPI/PMI/ORTE-related (broad match,
+        # not just a hand-picked prefix list) so mizuRoute always starts a
+        # fully independent singleton MPI runtime.
+        env = os.environ.copy()
+
+        mpi_related_keys = [
+            k for k in env
+            if any(tag in k.upper() for tag in ('OMPI', 'PMI', 'MPI', 'ORTE'))
+        ]
+
+        # TEMP DIAGNOSTIC — remove after confirming
+        if individual_id == 0 and iteration == 0:
+            leaked = {k: env[k] for k in mpi_related_keys}
+            logger.info(f"[DIAG] ALL MPI/PMI/ORTE-related env vars before strip: {leaked}")
+
+        for key in mpi_related_keys:
+            del env[key]
+
+        # Now re-establish ONLY the one variable we actually want mizuRoute
+        # to use: a unique per-process/iteration/individual OMPI tmpdir, so
+        # concurrent singleton launches on the same node don't collide on
+        # the default hostname-based session directory. We read the base
+        # from the ORIGINAL (unstripped) environment since we just removed
+        # it from `env` above.
+        ompi_base = os.environ.get('OMPI_MCA_orte_tmpdir_base')
+        if ompi_base:
+            unique_ompi_dir = Path(ompi_base) / f"mizuroute_pid{os.getpid()}_iter{iteration}_ind{individual_id}"
+            unique_ompi_dir.mkdir(parents=True, exist_ok=True)
+            env['OMPI_MCA_orte_tmpdir_base'] = str(unique_ompi_dir)
 
         # Build command as list to avoid shell=True security concerns
         cmd = [str(mizu_exe), str(control_file)]
@@ -390,6 +471,7 @@ def _run_mizuroute_worker(task_data: Dict, mizuroute_dir: Path, logger, debug_in
             with system_profiler.profile_subprocess(
                 command=cmd,
                 component='mizuroute',
+                env=env,
                 iteration=debug_info.get('iteration'),
                 cwd=control_file.parent,
                 track_files=True,

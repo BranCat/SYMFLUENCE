@@ -1,0 +1,4 @@
+{
+  "hru_grus":         "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/clipped/catchment/Yukon-upper-subbasin-clip.shp",
+  "out_riverbasins":  "/anvil/projects/x-ees250064/symfluence-FH/SYMFLUENCE_data/domain_upper_yukon_river/shapefiles/processed-clipped/river_basins/upper_yukon_river_riverBasins_semidistributed_process.shp.shp"
+}

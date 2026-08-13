@@ -136,6 +136,107 @@ class SUMMAModelOptimizer(BaseModelOptimizer):
             summa_fm = 'fileManager.txt'
         return self.project_dir / 'settings' / 'SUMMA' / summa_fm
 
+    def _copy_wm_files_to_input_dir(self, mizu_settings: Path) -> None:
+        """
+        Place water-management (WM) input files into each process's
+        SUMMA sim_dir, which is mizuRoute's <input_dir>.
+
+        mizuRoute resolves the bare filenames listed in <fname_wm>
+        (wm_filelist.txt) relative to input_dir, not ancil_dir. Since
+        copy_base_settings() / the mizuRoute settings copy loop above only
+        populate each process's settings_dir (ancil_dir), the WM netCDF(s)
+        are otherwise never reachable from input_dir, and mizuRoute fails
+        with:
+
+            shr_mpi_abort/FATAL ERROR: init_data/init_inFile_pop/
+            inFile_pop/<...>/<wm_file>.nc does not exist
+
+        (MPI_ABORT errorcode 30).
+
+        This must be called AFTER the mizuRoute settings have already been
+        copied into each process's mizuroute_settings_dir, since it reads
+        the WM netCDF(s) from there (per-process copies) rather than the
+        shared domain-level source, so each process directory stays
+        self-contained.
+
+        Args:
+            mizu_settings: Domain-level source settings/mizuRoute directory
+                (used only to check for / read wm_filelist.txt).
+        """
+        wm_filelist_src = mizu_settings / 'wm_filelist.txt'
+        if not wm_filelist_src.exists():
+            self.logger.debug(
+                "No wm_filelist.txt found in source mizuRoute settings - "
+                "skipping WM file placement (no water management configured)."
+            )
+            return
+
+        # IMPORTANT: entries in wm_filelist.txt may be bare filenames OR
+        # absolute/relative paths (e.g. a hand-edited template pointing at
+        # a shared file elsewhere). We must only ever use the basename when
+        # constructing a destination path - naively doing
+        # `input_dir / raw_line` is unsafe, because pathlib silently
+        # discards the left operand when the right operand is an absolute
+        # path, which would make dest_nc resolve to that external file
+        # itself rather than a path inside input_dir.
+        wm_basenames = []
+        for line in wm_filelist_src.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            basename = Path(line).name
+            wm_basenames.append(basename)
+
+        if not wm_basenames:
+            self.logger.warning(f"{wm_filelist_src} is empty - nothing to place")
+            return
+
+        for proc_id, dirs in self.parallel_dirs.items():
+            input_dir = dirs['summa_dir']  # mizuRoute's input_dir
+            mizu_dest = dirs['mizuroute_settings_dir']
+            input_dir = input_dir.resolve()
+            input_dir.mkdir(parents=True, exist_ok=True)
+
+            # Write a NEW filelist containing only bare filenames, into
+            # input_dir - regardless of what format the source filelist
+            # used, since mizuRoute resolves <fname_wm> entries relative
+            # to input_dir.
+            dest_filelist = input_dir / 'wm_filelist.txt'
+            dest_filelist.write_text('\n'.join(wm_basenames) + '\n')
+
+            # Each referenced WM netCDF must physically be reachable from
+            # input_dir under its bare filename.
+            for wm_basename in wm_basenames:
+                src_nc = (mizu_dest / wm_basename).resolve()
+                dest_nc = input_dir / wm_basename  # guaranteed inside input_dir - wm_basename has no path separators
+
+                # Safety check: dest_nc must actually live inside input_dir.
+                # (Defends against any future wm_basename containing '..'
+                # or similar - Path.name should already prevent this, but
+                # we verify rather than trust.)
+                if dest_nc.parent.resolve() != input_dir:
+                    self.logger.error(
+                        f"Process {proc_id}: refusing unsafe WM destination "
+                        f"{dest_nc} (resolved outside input_dir {input_dir})"
+                    )
+                    continue
+
+                if not src_nc.exists():
+                    self.logger.warning(
+                        f"Process {proc_id}: WM file {src_nc} not found in "
+                        f"mizuroute_settings_dir, skipping placement into input_dir"
+                    )
+                    continue
+
+                if dest_nc.exists() or dest_nc.is_symlink():
+                    dest_nc.unlink()
+                dest_nc.symlink_to(src_nc)
+
+            self.logger.debug(
+                f"Process {proc_id}: placed WM filelist + "
+                f"{len(wm_basenames)} netCDF symlink(s) into {input_dir}"
+            )
+
     def _setup_parallel_dirs(self) -> None:
         """Setup SUMMA-specific parallel directories."""
         # Use algorithm-specific directory
@@ -186,6 +287,11 @@ class SUMMAModelOptimizer(BaseModelOptimizer):
                     for item in mizu_settings.iterdir():
                         if item.is_file():
                             copy_file(item, mizu_dest / item.name)
+
+                # Place water-management (WM) input files into each
+                # process's input_dir - see _copy_wm_files_to_input_dir()
+                # docstring for why this is required.
+                self._copy_wm_files_to_input_dir(mizu_settings)
 
                 # Update mizuRoute control files with process-specific paths
                 self.update_mizuroute_controls(

@@ -485,10 +485,25 @@ class _SubprocessProfiler:
         if self.track_files and self.output_dir:
             self._files_before = set(self.output_dir.glob('*')) if self.output_dir.exists() else set()
 
-        # Merge environment
-        run_env = os.environ.copy()
-        if self.env:
-            run_env.update(self.env)
+        # Build the subprocess environment.
+        #
+        # IMPORTANT: build run_env FROM self.env when the caller provided
+        # one, rather than starting from a fresh os.environ.copy() and
+        # calling .update(self.env) on top of it. The caller (e.g.
+        # model_execution.py's mizuRoute launcher) may have deliberately
+        # STRIPPED specific variables — e.g. OMPI/PMI/PMIX/ORTE identity
+        # vars, so an MPI-linked child binary starts its own clean
+        # singleton MPI runtime instead of inheriting the parent MPI
+        # rank's live context. `.update()` only overwrites keys present
+        # in self.env; it does NOT remove keys that exist in
+        # os.environ.copy() but were absent from self.env. That silently
+        # re-adds back every variable the caller intentionally removed,
+        # completely defeating the strip. Starting from self.env directly
+        # preserves the caller's exact intended environment.
+        if self.env is not None:
+            run_env = dict(self.env)
+        else:
+            run_env = os.environ.copy()
 
         # Start the process
         start_time = time.time()
@@ -496,12 +511,27 @@ class _SubprocessProfiler:
 
         try:
             # Launch process
+            # start_new_session=True detaches the child into its own process
+            # group/session (calls setsid() before exec). This is required
+            # when this launcher is itself invoked from a process that is a
+            # live MPI rank (e.g. a persistent async-DDS worker spawned by
+            # `mpirun -n N`): without detaching, an MPI-linked child binary
+            # (e.g. mizuRoute.exe) can inherit process-group/session-scoped
+            # runtime state from the parent's active MPI context and fail
+            # its own MPI_Init with "orte_init failed ... No permission
+            # (-17)" / "getting local rank failed", even though no
+            # environment variable differs. Detaching breaks that
+            # inheritance so the child always starts a clean, independent
+            # singleton MPI runtime. Safe for non-MPI-parent contexts too
+            # (plain serial runs) since the child's own behavior is
+            # unaffected; only the process-group/session structure changes.
             process = subprocess.Popen(
                 self.command,
                 stdout=stdout,
                 stderr=stderr,
                 cwd=str(self.cwd) if self.cwd else None,
                 env=run_env,
+                start_new_session=True,
             )
 
             self.stats.pid = process.pid
@@ -592,10 +622,20 @@ class _DummySubprocessProfiler:
 
     def run(self, stdout=None, stderr=None, timeout=None, check=True):
         """Run subprocess without profiling."""
-        run_env = os.environ.copy()
-        if self.env:
-            run_env.update(self.env)
+        # See detailed comment in _SubprocessProfiler.run() above — same
+        # fix, same rationale: build from self.env directly rather than
+        # merging on top of a fresh os.environ.copy(), which would
+        # silently undo any deliberate variable stripping done by the
+        # caller.
+        if self.env is not None:
+            run_env = dict(self.env)
+        else:
+            run_env = os.environ.copy()
 
+        # start_new_session=True: see detailed comment in
+        # _SubprocessProfiler.run() above — same nested-MPI rationale
+        # applies here since this is the code path used when profiling
+        # is disabled.
         return subprocess.run(
             self.command,
             stdout=stdout,
@@ -603,5 +643,6 @@ class _DummySubprocessProfiler:
             cwd=str(self.cwd) if self.cwd else None,
             env=run_env,
             timeout=timeout,
-            check=check
+            check=check,
+            start_new_session=True,
         )

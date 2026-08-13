@@ -1058,6 +1058,7 @@ class BaseModelOptimizer(
             'log_initial_population': self.log_initial_population,
             'num_processes': self.num_processes if hasattr(self, 'num_processes') else 1,
             'save_checkpoint': save_checkpoint,
+            'checkpoint_dir': str(self.results_dir),
         }
 
         return callbacks, kwargs
